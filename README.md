@@ -104,7 +104,7 @@ VellumVault 是一个**本地优先**的内容归档工具。粘贴一个链接�
 brew install uv ffmpeg
 
 # 克隆项目
-git clone https://github.com/your-username/vellumvault.git
+git clone https://github.com/VectorLetter/VellumVault.git
 cd vellumvault
 
 # 安装 Python 依赖
