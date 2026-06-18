@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  VellumVault LaunchAgent 模板
+  使用前请将 __PROJECT_DIR__ 和 __ARCHIVE_DIR__ 替换为你的实际路径
+  安装: cp scripts/com.vellumvault.plist ~/Library/LaunchAgents/
+  启动: launchctl load ~/Library/LaunchAgents/com.vellumvault.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.vellumvault</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/uv</string>
+        <string>run</string>
+        <string>--project</string>
+        <string>__PROJECT_DIR__</string>
+        <string>vellumvault</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__ARCHIVE_DIR__/logs/stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>__ARCHIVE_DIR__/logs/stderr.log</string>
+    <key>WorkingDirectory</key>
+    <string>__PROJECT_DIR__</string>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+</dict>
+</plist>

@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Config with secrets
+config.yaml
+.env
+cookies/
+
+# Archive data
+archive/
+
+# Claude Code context (contains local paths)
+CLAUDE.md
+HANDOFF.md
+
+# macOS
+.DS_Store
+
+# Miscellaneous
+*.zip

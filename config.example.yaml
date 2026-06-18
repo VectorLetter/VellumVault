@@ -1,0 +1,68 @@
+# VideoVault 配置文件
+# 复制为 config.yaml 并填入你的配置
+
+# 飞书配置
+feishu:
+  app_id: ""          # 飞书自建应用 App ID
+  app_secret: ""      # 飞书自建应用 App Secret
+  # 监听的聊天 ID 列表（首次运行时可通过 Bot 自动发现）
+  chat_ids: []
+  # 轮询间隔（秒）
+  poll_interval: 30
+
+# 下载配置
+downloader:
+  # 视频格式（yt-dlp format 参数）
+  format: "bestvideo[height<=1080]+bestaudio/best"
+  # 是否只下载音频（节省空间）
+  audio_only: false
+  # 代理（留空不使用）
+  proxy: ""
+  # cookies 文件路径（用于登录态，可选）
+  cookies_file: ""
+
+# 转录配置
+transcriber:
+  # faster-whisper 模型（可以是 HuggingFace 模型名或本地路径）
+  whisper_model: "large-v3-turbo"
+  # 设备：auto / cpu / cuda / mps
+  device: "auto"
+  # 计算精度：float16 / int8 / float32
+  compute_type: "auto"
+  # 语言：auto 自动检测，或指定如 zh / en / ja
+  language: "auto"
+  # 是否优先使用平台自带字幕
+  prefer_platform_subs: true
+
+# 总结配置
+summarizer:
+  # LM Studio 的 OpenAI 兼容端点
+  api_base: "http://localhost:1234/v1"
+  api_key: "lm-studio"
+  model: "qwen3-14b"
+  # 总结系统提示词
+  system_prompt: |
+    你是一个视频内容分析助手。根据提供的视频字幕或转录文本，生成结构化的内容摘要。
+
+    请按以下格式输出：
+
+    ## 核心观点
+    （2-3句话概括视频主旨）
+
+    ## 关键要点
+    （分条列出 3-7 个要点）
+
+    ## 标签
+    （3-5个关键词标签，用空格分隔）
+  max_tokens: 2000
+
+# 存档配置
+archive:
+  # 存档根目录
+  root_dir: "~/VideoArchive"
+  # 是否保留原始视频文件（false = 只保留音频+字幕+摘要）
+  keep_video: true
+
+# 日志
+logging:
+  level: "INFO"
