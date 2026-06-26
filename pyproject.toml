@@ -24,6 +24,9 @@ dependencies = [
     "mammoth>=1.8.0",
     "markitdown>=0.1.0",
     "python-docx>=1.2.0",
+    # Video keyframe extraction (图文对照): perceptual hashing for slide/scene dedupe
+    "pillow>=10.0.0",
+    "imagehash>=4.3.0",
 ]
 
 [project.scripts]

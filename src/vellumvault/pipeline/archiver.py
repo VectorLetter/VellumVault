@@ -122,6 +122,73 @@ class Archiver:
         self.log.info(f"Content saved: {md_path}")
         return str(md_path)
 
+    def save_illustrated_md(
+        self,
+        archive_dir: Path,
+        video_info: VideoInfo,
+        keyframes: list,
+        source_url: str = "",
+        mode: str = "",
+    ) -> str:
+        """Write illustrated.md — the image+text artifact pairing each extracted
+        keyframe with the subtitles spoken while it was on screen (and, for slide
+        decks, the OCR'd page text). Kept as a SEPARATE file so the content.md
+        contract is untouched."""
+        import json as _json
+
+        md_path = archive_dir / "illustrated.md"
+
+        # frontmatter (same emit() convention as save_content_md)
+        fm_lines = ["---"]
+
+        def emit(key: str, value):
+            if value in (None, "", []):
+                return
+            fm_lines.append(f"{key}: {_json.dumps(value, ensure_ascii=False)}")
+
+        emit("title", video_info.title)
+        emit("source_url", source_url)
+        emit("author", video_info.author)
+        emit("mode", mode)
+        emit("frame_count", len(keyframes))
+        emit("generated_at", datetime.now().isoformat())
+        fm_lines.append("---")
+
+        mode_label = {"slides": "幻灯片 OCR", "scene": "镜头", "interval": "固定间隔"}.get(
+            mode, mode or "未知"
+        )
+        body: list[str] = [
+            "",
+            f"# {video_info.title} · 图文对照",
+            "",
+            f"> 模式：{mode_label} ｜ 关键帧 {len(keyframes)} 张",
+            "",
+        ]
+
+        for kf in keyframes:
+            ts = int(getattr(kf, "timestamp", 0))
+            mins, secs = divmod(ts, 60)
+            body.append(f"## [{mins:02d}:{secs:02d}]")
+            body.append("")
+            body.append(f"![]({kf.path})")
+            body.append("")
+            ocr = (getattr(kf, "ocr_text", "") or "").strip()
+            if ocr:
+                body.append("**画面文字**")
+                body.append("")
+                body.append(ocr)
+                body.append("")
+            sub = (getattr(kf, "subtitle", "") or "").strip()
+            if sub:
+                body.append("**字幕**")
+                body.append("")
+                body.append(sub)
+                body.append("")
+
+        md_path.write_text("\n".join(fm_lines) + "\n".join(body), encoding="utf-8")
+        self.log.info(f"Illustrated doc saved: {md_path}")
+        return str(md_path)
+
     def save_summary(
         self, archive_dir: Path, summary: Summary, video_info: VideoInfo
     ) -> str:

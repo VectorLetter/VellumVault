@@ -13,6 +13,7 @@ from ..utils.command_parser import ProcessingOptions
 from ..utils.logger import get_logger
 from .archiver import Archiver
 from .downloader import Downloader
+from .keyframe import KeyframeExtractor
 from .summarizer import Summarizer
 from .transcriber import Transcriber
 
@@ -26,6 +27,7 @@ class PipelineRunner:
         self.transcriber = Transcriber(config.transcriber)
         self.summarizer = Summarizer(config.summarizer)
         self.archiver = Archiver(config.archive)
+        self.keyframe_extractor = KeyframeExtractor(config.keyframe, config.vision)
 
     def _parse_options(self, task: Task) -> ProcessingOptions:
         """Parse processing options from task."""
@@ -34,8 +36,13 @@ class PipelineRunner:
             data = json.loads(task.options)
             opts.transcribe = data.get("transcribe", True)
             opts.summarize = data.get("summarize", True)
+            opts.illustrate = data.get("illustrate", self.config.keyframe.enabled_default)
+            opts.illustrate_mode = data.get("illustrate_mode", "auto")
         except (json.JSONDecodeError, TypeError):
             pass
+        # Subtitle alignment needs a transcript; force it on when illustrating.
+        if opts.illustrate:
+            opts.transcribe = True
         return opts
 
     def process_task(self, task: Task) -> dict:
@@ -63,6 +70,8 @@ class PipelineRunner:
         if opts.transcribe:
             total_steps += 1
         if opts.summarize:
+            total_steps += 1
+        if opts.illustrate:
             total_steps += 1
         total_steps += 1  # archive always
         current_step = 0
@@ -257,6 +266,62 @@ class PipelineRunner:
                         content=summary.content,
                         tags=summary.tags,
                         summary_path=summary_path,
+                    )
+
+            # ── Step: Illustrate (optional, resumable) — keyframes → illustrated.md ──
+            # Runs BEFORE cleanup_video (the video file is still on disk here).
+            if opts.illustrate:
+                existing_kf = self.db.get_keyframe_set(video_id)
+                video_file = video_info.video_path
+                if existing_kf:
+                    self.log.info(f"[{task.id}] Keyframe set already exists, skipping")
+                elif not video_file or not Path(video_file).exists():
+                    self.log.warning(
+                        f"[{task.id}] illustrate requested but no video file "
+                        f"available — skipping 图文对照"
+                    )
+                else:
+                    current_step += 1
+                    self.log.info(
+                        f"[{task.id}] Step {current_step}/{total_steps}: "
+                        f"Extracting keyframes (图文对照)"
+                    )
+                    from .keyframe import align_subtitles
+                    keyframes, resolved_mode = self.keyframe_extractor.extract(
+                        video_file, archive_dir, mode=opts.illustrate_mode
+                    )
+                    align_subtitles(
+                        keyframes, transcript.srt_path if transcript else None
+                    )
+                    illustrated_path = self.archiver.save_illustrated_md(
+                        archive_dir, video_info, keyframes,
+                        source_url=task.url, mode=resolved_mode,
+                    )
+                    # Second pass: rewrite the raw frame dump into a flowing
+                    # article (punctuation/typos fixed, OCR fused, redundant
+                    # images dropped, no timestamps).
+                    if self.config.keyframe.compose_article:
+                        try:
+                            from .composer import ArticleComposer
+                            article = ArticleComposer(
+                                self.config.summarizer, self.config.keyframe
+                            ).compose(
+                                keyframes, title=video_info.title,
+                                archive_dir=archive_dir, mode=resolved_mode,
+                                duration=video_info.duration,
+                            )
+                            if article:
+                                (archive_dir / "article.md").write_text(
+                                    article, encoding="utf-8"
+                                )
+                                self.log.info(f"[{task.id}] article.md composed")
+                        except Exception as e:  # noqa: BLE001 — article is best-effort
+                            self.log.warning(f"[{task.id}] article compose failed: {e}")
+                    self.db.add_keyframe_set(
+                        video_id=video_id,
+                        mode=resolved_mode,
+                        frame_count=len(keyframes),
+                        illustrated_path=illustrated_path,
                     )
 
             # ── Step: Finalize ──
