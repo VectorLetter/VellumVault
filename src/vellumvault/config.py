@@ -47,6 +47,56 @@ class SummarizerConfig(BaseModel):
     max_tokens: int = 2000
 
 
+class VisionConfig(BaseModel):
+    """Local vision model (qwen3-vl etc. via LM Studio's OpenAI-compatible API).
+
+    Used for OCR-ing slide keyframes and PDF/image pages. Previously these were
+    read from VISION_* env vars in convert/vision.py; that env fallback is kept
+    for backward compatibility, but config.yaml now takes precedence.
+    """
+    api_base: str = "http://localhost:1234/v1"
+    api_key: str = "lm-studio"
+    model: str = "qwen3-vl-30b-a3b-instruct"
+
+
+class KeyframeConfig(BaseModel):
+    """Video keyframe extraction (图文对照). Off by default — it's slow on long
+    videos (slides mode OCRs every keyframe through the vision model)."""
+    enabled_default: bool = False     # whether normal video tasks extract frames
+    phash_threshold: int = 8          # hamming distance for slide-change / dedupe
+    scene_threshold: float = 0.4      # ffmpeg `scene` filter threshold (movie mode)
+    slides_sample_fps: float = 1.0    # frames/sec sampled in slides mode
+    interval_seconds: int = 30        # interval mode: one frame every N seconds
+    jpeg_quality: int = 3             # ffmpeg -q:v for extracted JPEGs (2-5 good)
+    # ── Keyframe-count control (applied after extraction, before OCR) ──
+    # Target count scales with video length: target = minutes * frames_per_minute,
+    # then capped by max_frames. When candidates exceed the target, the most
+    # visually similar adjacent frames are merged away until the target is met.
+    frames_per_minute: float = 3.0    # duration-based target density
+    min_gap_seconds: float = 4.0      # drop frames closer than this to the prev kept one
+    max_frames: int = 150             # absolute hard cap regardless of duration
+    # Second pass: rewrite the raw illustrated.md into a flowing article.md via
+    # the local LLM (fix punctuation/typos, merge paragraphs, fuse OCR, drop
+    # uninformative images, no timestamps).
+    compose_article: bool = True
+    # Model used for the article-composition pass. A larger-context model than
+    # the summarizer gives fewer chunk seams and better global structure. Empty
+    # → fall back to the summarizer model. Uses the summarizer's api_base/key.
+    compose_model: str = "qwen3-vl-30b-a3b-instruct"
+    # Extra authoritative terms (correct spellings) fed to the corrector so the
+    # LLM fixes Whisper homophone typos. On-screen OCR terms are added
+    # automatically; add domain terms it can't infer here, e.g. ["语义", "Coze"].
+    glossary: list[str] = Field(default_factory=list)
+    # Deterministic find→replace applied to the finished article — a reliable
+    # backstop for stubborn domain homophones the LLM won't fix (it treats them
+    # as proper names), e.g. {"语意": "语义"}. Empty by default.
+    replacements: dict[str, str] = Field(default_factory=dict)
+    # Target density of illustrative images in the article. Sparse high-value
+    # visuals (charts/diagrams/UI) are always kept; abundant B-roll/实拍 in
+    # movie-style video is curated down to ≈ minutes × this (evenly spaced).
+    images_per_minute: float = 1.0
+
+
 class ArchiveConfig(BaseModel):
     root_dir: str = "~/VideoArchive"
     keep_video: bool = True
@@ -65,6 +115,8 @@ class AppConfig(BaseModel):
     downloader: DownloaderConfig = Field(default_factory=DownloaderConfig)
     transcriber: TranscriberConfig = Field(default_factory=TranscriberConfig)
     summarizer: SummarizerConfig = Field(default_factory=SummarizerConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
+    keyframe: KeyframeConfig = Field(default_factory=KeyframeConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

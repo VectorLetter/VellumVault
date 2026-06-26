@@ -65,6 +65,15 @@ CREATE TABLE IF NOT EXISTS summaries (
     summary_path    TEXT,
     created_at      TEXT DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS keyframe_sets (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id        INTEGER NOT NULL REFERENCES videos(id),
+    mode            TEXT DEFAULT '',
+    frame_count     INTEGER DEFAULT 0,
+    illustrated_path TEXT,
+    created_at      TEXT DEFAULT (datetime('now', 'localtime'))
+);
 """
 
 
@@ -240,6 +249,27 @@ class Database:
         )
         self.conn.commit()
         return cursor.lastrowid
+
+    # ── Keyframe-set operations (图文对照) ──
+
+    def add_keyframe_set(self, video_id: int, **kwargs) -> int:
+        columns = ["video_id"] + list(kwargs.keys())
+        placeholders = ", ".join(["?"] * len(columns))
+        col_str = ", ".join(columns)
+        values = [video_id] + list(kwargs.values())
+
+        cursor = self.conn.execute(
+            f"INSERT INTO keyframe_sets ({col_str}) VALUES ({placeholders})", values
+        )
+        self.conn.commit()
+        return cursor.lastrowid
+
+    def get_keyframe_set(self, video_id: int) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT * FROM keyframe_sets WHERE video_id = ? ORDER BY id DESC LIMIT 1",
+            (video_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
     # ── Stats ──
 

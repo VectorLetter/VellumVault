@@ -56,6 +56,39 @@ summarizer:
     （3-5个关键词标签，用空格分隔）
   max_tokens: 2000
 
+# 视觉模型配置（图片/幻灯片 OCR，LM Studio 上的 qwen3-vl 等）
+vision:
+  api_base: "http://localhost:1234/v1"
+  api_key: "lm-studio"
+  model: "qwen3-vl-30b-a3b-instruct"
+
+# 视频图文对照（关键帧抽取）配置
+keyframe:
+  # 普通视频任务是否默认抽关键帧（慢，建议保持 false，按需在 Web UI 触发）
+  enabled_default: false
+  # 幻灯片换页 / 去重的感知哈希汉明距离阈值（越大越不敏感）
+  phash_threshold: 8
+  # ffmpeg scene 滤镜阈值（电影/连续模式镜头切换灵敏度，0-1）
+  scene_threshold: 0.4
+  # 幻灯片模式采样帧率（帧/秒）
+  slides_sample_fps: 1.0
+  # 固定间隔模式：每 N 秒取一帧
+  interval_seconds: 30
+  # 抽帧 JPEG 质量（ffmpeg -q:v，2-5 较好，越小越清晰）
+  jpeg_quality: 3
+  # ── 关键帧数量控制（抽帧后、OCR 前生效）──
+  # 目标张数随时长走：目标 = 分钟数 × frames_per_minute，再被 max_frames 封顶。
+  # 候选超过目标时，自动合并视觉最相似的相邻帧（丢前留后），直到不超过目标。
+  frames_per_minute: 3.0   # 每分钟目标关键帧密度
+  min_gap_seconds: 4.0     # 相邻关键帧最小间隔秒数（过滤动画/构建裂帧）
+  max_frames: 150          # 不论多长的绝对上限
+  # ── 图文文稿精修（第二步）──
+  compose_article: true    # 把原始 illustrated.md 再过大模型精修成 article.md
+  compose_model: "qwen3-vl-30b-a3b-instruct"  # 精修模型（上下文越大越好；留空用 summarizer 模型）
+  glossary: []             # 额外术语表（正确写法），纠正同音错别字；如 ["语义", "Coze"]
+  replacements: {}         # 确定性替换兜底，治大模型改不掉的顽固同音字；如 {"语意": "语义"}
+  images_per_minute: 1.0   # 文稿配图密度：图表/示意图必留，海量实拍/B-roll 按"分钟数×此值"均匀挑
+
 # 存档配置
 archive:
   # 存档根目录

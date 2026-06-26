@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures as cf
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -135,7 +136,15 @@ def render_pages(pdf_path: Path, *, dpi: int = 200) -> list[bytes]:
 # ---------------------------------------------------------------------------
 # Vision client (OpenAI-compatible)
 # ---------------------------------------------------------------------------
-def _config() -> dict:
+def _config(vision_config=None) -> dict:
+    """Resolve the vision endpoint. A VisionConfig (config.yaml) takes
+    precedence; env vars are the fallback for backward compatibility."""
+    if vision_config is not None:
+        return {
+            "url": vision_config.api_base.rstrip("/"),
+            "key": vision_config.api_key,
+            "model": vision_config.model,
+        }
     return {
         "url": os.getenv("VISION_API_URL", "http://localhost:1234/v1").rstrip("/"),
         "key": os.getenv("VISION_API_KEY", "lm-studio"),
@@ -143,9 +152,102 @@ def _config() -> dict:
     }
 
 
+# ── Frame classification (keyframe → type label) ──────────────────────────────
+# Shared taxonomy for the keyframe image-keep rules (see docs/keyframe-image-rules.md).
+FRAME_TYPES = [
+    "封面", "目录", "章节过渡", "文字页", "表格", "图表", "示意图",
+    "UI界面", "实拍", "演示录屏", "讲话头", "转场", "其它",
+]
+# Types whose value is the on-screen text → worth OCR-ing even in scene mode.
+SLIDE_LIKE = {"封面", "目录", "文字页", "表格", "图表", "示意图", "UI界面"}
+
+_TYPE_HINTS = (
+    "判定要点：\n"
+    "- 封面：**整个演讲的扉页/标题页**，通常只有大标题+作者/日期、几乎没有正文，一次演讲一般只有一张；\n"
+    "- 文字页：有小标题+要点列表或成段文字的**内容页**（顶部即使有标题也算文字页，不是封面）；\n"
+    "- 图表：柱状/折线/饼图等数据图；表格：表格；示意图：流程图/架构图/矩阵图/关系图；\n"
+    "- UI界面：软件或产品界面截图；实拍：真实场景/人物/实物的拍摄画面；演示录屏：屏幕操作过程；\n"
+    "- 讲话头：画面主体是对着镜头说话的人；章节过渡：只有章节名的分隔页；转场：黑场/片头片尾/logo。"
+)
+
+_CLASSIFY_PROMPT = (
+    "判断这张视频画面属于哪一类，只回答**一个**类型名（下列之一），不要解释、不要标点：\n"
+    + " / ".join(FRAME_TYPES) + "\n" + _TYPE_HINTS
+)
+
+
+def classify_frame(png_bytes: bytes, *, vision_config=None,
+                   timeout: float = 60.0) -> str:
+    """Return one frame-type label from FRAME_TYPES (lightweight, no OCR)."""
+    out = _vl_complete(png_bytes, _CLASSIFY_PROMPT, vision_config,
+                       max_tokens=16, timeout=timeout).strip()
+    if out in FRAME_TYPES:          # clean exact answer (preferred)
+        return out
+    for t in FRAME_TYPES:           # substring fallback for verbose answers
+        if t in out:
+            return t
+    return "其它"
+
+
+_TYPED_OCR_PROMPT = (
+    "第一行只输出 `类型：X`，X 从下列选一个最贴切的：\n"
+    + " / ".join(FRAME_TYPES) + "\n" + _TYPE_HINTS + "\n\n"
+    "从第二行开始，把这张幻灯片的文字内容转写成 Markdown：保留标题层级（# ## ###）、"
+    "列表用 - 或数字、表格用 Markdown 表格、图表上的数字尽力读出；不要总结、不要评论、"
+    "不要套 ```markdown 代码块；若没有文字内容则第二行起留空。"
+)
+
+
+def classify_and_transcribe(png_bytes: bytes, *, vision_config=None,
+                            timeout: float = 180.0) -> tuple[str, str]:
+    """One vision call → (frame_type, markdown). Used by slides mode so we get
+    both the type label and the OCR text without a second request."""
+    raw = _vl_complete(png_bytes, _TYPED_OCR_PROMPT, vision_config,
+                       max_tokens=4096, timeout=timeout)
+    raw = raw.strip()
+    ftype = "其它"
+    lines = raw.split("\n")
+    m = re.match(r"\s*类型[:：]\s*(.+)", lines[0]) if lines else None
+    if m:
+        label = m.group(1).strip()
+        ftype = next((t for t in FRAME_TYPES if t in label), "其它")
+        body = "\n".join(lines[1:]).strip()
+    else:
+        body = raw
+    body = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", body).strip()
+    return ftype, body
+
+
+def _vl_complete(png_bytes: bytes, prompt: str, vision_config,
+                 *, max_tokens: int, timeout: float) -> str:
+    """One vision-LLM chat completion over a single image. Shared by OCR and
+    classification."""
+    cfg = _config(vision_config)
+    b64 = base64.b64encode(png_bytes).decode()
+    payload = {
+        "model": cfg["model"],
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/png;base64,{b64}"}},
+            ],
+        }],
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+    }
+    r = httpx.post(
+        f"{cfg['url']}/chat/completions", json=payload,
+        headers={"Authorization": f"Bearer {cfg['key']}"}, timeout=timeout,
+    )
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+
 def transcribe_page(png_bytes: bytes, *, prompt: str = DEFAULT_PROMPT,
-                    timeout: float = 180.0) -> str:
-    cfg = _config()
+                    timeout: float = 180.0, vision_config=None) -> str:
+    cfg = _config(vision_config)
     b64 = base64.b64encode(png_bytes).decode()
     payload = {
         "model": cfg["model"],

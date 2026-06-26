@@ -85,3 +85,18 @@ class Summary:
     content: str = ""
     tags: list[str] = field(default_factory=list)
     summary_path: Optional[str] = None
+
+
+@dataclass
+class Keyframe:
+    """A single extracted video keyframe paired with its subtitle window.
+
+    Produced by pipeline.keyframe.KeyframeExtractor and rendered into
+    illustrated.md by Archiver.save_illustrated_md.
+    """
+    index: int = 0                      # 1-based ordering
+    timestamp: float = 0.0              # seconds into the video
+    path: str = ""                      # relative path, e.g. "./keyframes/0001_0034.jpg"
+    ocr_text: str = ""                  # vision-model page text (slides mode only)
+    subtitle: str = ""                  # transcript text covering this frame's window
+    frame_type: str = ""                # vision-classified type (封面/图表/讲话头/…)

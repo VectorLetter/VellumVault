@@ -19,7 +19,8 @@ from functools import partial
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from typing import Optional
+from urllib.parse import parse_qs, quote, urlparse
 
 from .config import load_config, AppConfig
 from .db import Database
@@ -227,8 +228,20 @@ HTML_PAGE = """<!DOCTYPE html>
 
   /* Summary */
   .summary-box { background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-sm);
-                 padding: 20px; margin-top: 16px; max-height: 400px; overflow-y: auto;
+                 padding: 20px; margin-top: 16px; max-height: 70vh; overflow-y: auto;
                  white-space: pre-wrap; font-size: 14px; line-height: 1.7; }
+  .summary-box img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border);
+                     margin: 10px 0; display: block; }
+  .summary-box h2 { font-size: 20px; margin: 16px 0 10px; white-space: normal; }
+  .summary-box h3 { font-size: 16px; margin: 18px 0 8px; white-space: normal; }
+  .summary-box h4 { font-size: 14px; color: var(--accent); margin: 14px 0 6px; white-space: normal; }
+  .summary-box p { margin: 8px 0; white-space: normal; }
+  .summary-box em { display: block; text-align: center; font-size: 12px;
+                    color: var(--text2); margin: -4px 0 10px; }
+  .summary-box code { background: var(--accent-light); color: var(--accent);
+                      padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  .summary-box blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border);
+                            color: var(--text2); white-space: normal; }
   .archive-item { cursor: pointer; }
   .archive-item:hover { background: var(--accent-light) !important; }
   .archive-item td:first-child { font-weight: 500; }
@@ -281,6 +294,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <option value="完整处理">完整处理</option>
         <option value="下载+字幕">下载 + 字幕</option>
         <option value="只下载">仅下载</option>
+        <option value="图文对照">图文对照（抽帧成图文文稿）</option>
       </select>
       <div style="flex:1"></div>
       <span style="color:var(--text2);font-size:12px;margin-right:8px">⌘+Enter 提交</span>
@@ -302,6 +316,26 @@ HTML_PAGE = """<!DOCTYPE html>
       <select id="file-mode-select"></select>
       <div style="flex:1"></div>
       <button class="btn btn-primary" onclick="submitFile()">提交文件</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="icon">📂</span> 本地路径（推荐用于大文件）</h2>
+    <div class="input-group">
+      <input type="text" id="path-input"
+             placeholder="本机文件的绝对路径，如 /Users/you/Downloads/讲座.mov（视频/音频/文档均可）">
+    </div>
+    <div style="font-size:12px;color:var(--text2);margin:-6px 0 12px">
+      服务运行在本机，几百 MB 的本地文件走这里直接入队，不必经浏览器上传。
+    </div>
+    <div class="action-row">
+      <select id="path-mode-select" title="处理模式（图文对照仅对视频生效）">
+        <option value="完整处理">完整处理</option>
+        <option value="下载+字幕">仅转录（不总结）</option>
+        <option value="图文对照">图文对照（抽帧成图文文稿）</option>
+      </select>
+      <div style="flex:1"></div>
+      <button class="btn btn-primary" onclick="submitPath()">提交路径</button>
     </div>
   </div>
 </div>
@@ -407,6 +441,15 @@ async function submitUrl() {
   if (r.ok) document.getElementById('url-input').value = '';
 }
 
+async function submitPath() {
+  const path = document.getElementById('path-input').value.trim();
+  const mode = document.getElementById('path-mode-select').value;
+  if (!path) { showToast('请输入本地文件路径', 'err'); return; }
+  const r = await api('submit_path', {path, mode});
+  showToast(r.message, r.ok ? 'ok' : 'err');
+  if (r.ok) document.getElementById('path-input').value = '';
+}
+
 // Mode-dropdown options per file kind (AV = audio/video, DOC = pdf/doc/txt/md).
 // For audio/video, the relevant step is transcription. For documents, it's
 // extraction. The AI summary step is shared.
@@ -427,6 +470,7 @@ function setFileModeOptions(fileName) {
     opts = [
       { v: '转录+总结',  t: '转录 + AI 总结' },
       { v: '仅转录',    t: '仅转录' },
+      { v: '图文对照',  t: '图文对照（抽帧成图文文稿）' },
     ];
   }
   sel.innerHTML = opts.map(o => `<option value="${o.v}">${o.t}</option>`).join('');
@@ -594,7 +638,45 @@ async function loadSummary(idx) {
   const r = await api('summary', {path: item.path});
   const box = document.getElementById('summary-box');
   box.style.display = 'block';
-  box.textContent = r.content;
+  if (r.rich) { box.innerHTML = renderMd(r.content); }
+  else { box.textContent = r.content; }
+  box.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+
+function escapeHtml(s){ return (s||'').replace(/[&<>"]/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// Minimal markdown renderer for article.md / illustrated.md (controlled output:
+// headings, inline images, blockquotes, paragraphs, **bold**).
+function renderMd(md) {
+  const inline = (s) => escapeHtml(s)
+    .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
+  const lines = md.split('\\n');
+  let out = [], inFm = false;
+  for (let raw of lines) {
+    const line = raw.replace(/\\r$/, '');
+    if (line.trim() === '---') { inFm = !inFm; continue; }
+    if (inFm) continue;
+    let m;
+    if ((m = line.match(/^!\\[\\]\\((.+)\\)\\s*$/))) {
+      out.push('<img src="' + m[1] + '" loading="lazy">');
+    } else if (line.startsWith('### ')) {
+      out.push('<h4>' + inline(line.slice(4)) + '</h4>');
+    } else if (line.startsWith('## ')) {
+      out.push('<h3>' + inline(line.slice(3)) + '</h3>');
+    } else if (line.startsWith('# ')) {
+      out.push('<h2>' + inline(line.slice(2)) + '</h2>');
+    } else if (line.startsWith('> ')) {
+      out.push('<blockquote>' + inline(line.slice(2)) + '</blockquote>');
+    } else if (line.trim() === '') {
+      // blank → paragraph break (handled by block elements)
+    } else {
+      out.push('<p>' + inline(line) + '</p>');
+    }
+  }
+  return out.join('');
 }
 
 // Auto-refresh tasks every 5 seconds when on tasks tab
@@ -713,6 +795,8 @@ setInterval(checkPendingWechat, 30000);
 </html>"""
 
 
+
+
 class Handler(BaseHTTPRequestHandler):
     """Simple request handler for the VideoVault web UI."""
 
@@ -756,6 +840,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._is_authenticated():
             self._send_login_page()
+            return
+        # Static files under the archive root, so article.md's relative
+        # ./keyframes/*.jpg can render in the browser.
+        if path == "/files":
+            self._serve_file()
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -814,6 +903,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/process_wechat": self._process_wechat_task,
             "/api/retry_wechat": self._retry_wechat_task,
             "/api/health": self._health_check,
+            # Local-path submission (any task type) — avoids browser upload.
+            "/api/submit_path": self._submit_path,
         }
 
         handler = routes.get(path)
@@ -848,11 +939,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return {"ok": False, "message": "没有找到有效的 URL"}
 
-        options = {"transcribe": True, "summarize": True}
-        if mode == "只下载":
-            options = {"transcribe": False, "summarize": False}
-        elif mode == "下载+字幕":
-            options = {"transcribe": True, "summarize": False}
+        options = self._options_for_mode(mode)
 
         # Pre-warm LM Studio in background if summarization will be needed
         if options.get("summarize"):
@@ -922,10 +1009,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json_response({"ok": False, "message": "未收到文件"})
             return
 
-        # Local files always have transcribe=True (no download step); summarize per mode.
-        # Accept legacy mode values too.
-        summarize = mode in ("转录+总结", "完整处理")
+        # Local files always have transcribe=True (no download step). The mode
+        # picks summarize / illustrate; '图文对照' opts into keyframe extraction.
+        opts = self._options_for_mode(mode)
+        summarize = bool(opts.get("summarize"))
         transcribe = True  # local file → always transcribe
+        extra = {k: v for k, v in opts.items()
+                 if k in ("illustrate", "illustrate_mode")}
 
         # Pre-warm LM Studio if summarization will be needed
         if summarize:
@@ -934,12 +1024,18 @@ class Handler(BaseHTTPRequestHandler):
 
         results = []
         for file_name, file_data in files:
-            results.append(self._submit_one_file(file_name, file_data, transcribe, summarize))
+            results.append(self._submit_one_file(
+                file_name, file_data, transcribe, summarize,
+                extra_options=extra or None))
 
         self._json_response({"ok": True, "message": " | ".join(results)})
 
-    def _submit_one_file(self, file_name: str, file_data: bytes, transcribe: bool, summarize: bool) -> str:
-        """Save one uploaded file and create its task. Returns a status string."""
+    def _submit_one_file(self, file_name: str, file_data: bytes, transcribe: bool,
+                         summarize: bool, extra_options: Optional[dict] = None) -> str:
+        """Save one uploaded file and create its task. Returns a status string.
+
+        ``extra_options`` is merged into the task's options JSON — used by the
+        图文对照 page to set ``illustrate`` / ``illustrate_mode``."""
         # Save to temp file. Prefix with a counter to avoid collisions when the
         # same filename is re-uploaded (the URL-based dedup in add_task handles
         # re-running a *finished* task, but a fresh temp path keeps in-flight
@@ -955,14 +1051,14 @@ class Handler(BaseHTTPRequestHandler):
         platform_label = "document" if is_document else "local"
 
         # Create task
+        task_options = {"transcribe": transcribe, "summarize": summarize}
+        if extra_options:
+            task_options.update(extra_options)
         task = self.db.add_task(
             url=f"file://{tmp_path}",
             platform=platform_label,
             source="web",
-            options=json.dumps({
-                "transcribe": transcribe,
-                "summarize": summarize,
-            }),
+            options=json.dumps(task_options),
         )
 
         if task is None:
@@ -1334,18 +1430,175 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True, "message": "已打开文件夹"}
         return {"ok": False, "message": "路径不存在"}
 
+    # ── 图文对照 (separate page) ──────────────────────────────────────────────
+
+    def _serve_file(self):
+        """Serve a static file, restricted to the archive root (anti-traversal).
+        Lets illustrated.md's ./keyframes/*.jpg render in the browser."""
+        import mimetypes
+        qs = parse_qs(urlparse(self.path).query)
+        raw = qs.get("path", [""])[0]
+        root = self.config.archive.root_path.resolve()
+        try:
+            target = Path(raw).resolve()
+        except Exception:
+            target = None
+        if not raw or target is None or not (target == root or root in target.parents):
+            self.send_response(403)
+            self.end_headers()
+            return
+        if not target.is_file():
+            self.send_response(404)
+            self.end_headers()
+            return
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    _MEDIA_EXTS = (".mp4", ".mkv", ".avi", ".mov", ".webm",
+                   ".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg", ".wma")
+    _DOC_EXTS = (".pdf", ".docx", ".doc", ".txt", ".md", ".markdown")
+
+    @staticmethod
+    def _options_for_mode(mode: str) -> dict:
+        """Map a UI mode label → task options. '图文对照' opts into keyframe
+        extraction; the rest are the existing transcribe/summarize combos."""
+        if mode in ("图文对照", "图文"):
+            return {"transcribe": True, "summarize": False,
+                    "illustrate": True, "illustrate_mode": "auto"}
+        if mode in ("只下载", "仅转录"):
+            return {"transcribe": mode == "仅转录", "summarize": False}
+        if mode in ("下载+字幕",):
+            return {"transcribe": True, "summarize": False}
+        # 完整处理 / 转录+总结 / default
+        return {"transcribe": True, "summarize": True}
+
+    def _submit_path(self, body):
+        """Enqueue a file already on the server's disk by path — works for any
+        task type (video/audio → pipeline, document → ConvertHandler). Avoids
+        pushing large files through the browser; the web UI runs locally."""
+        raw = (body.get("path") or "").strip().strip('"').strip("'")
+        mode = body.get("mode", "完整处理")
+        if not raw:
+            return {"ok": False, "message": "请输入本地文件路径"}
+        src = Path(raw).expanduser()
+        if not src.is_file():
+            return {"ok": False, "message": f"文件不存在: {src}"}
+        ext = src.suffix.lower()
+        options = self._options_for_mode(mode)
+
+        if ext in self._DOC_EXTS:
+            # Documents are read in place by ConvertHandler; no copy/illustrate.
+            options.pop("illustrate", None)
+            options.pop("illustrate_mode", None)
+            task = self.db.add_task(
+                url=f"file://{src}", platform="document", source="web",
+                options=json.dumps(options))
+            if task is None:
+                return {"ok": False, "message": f"已在队列中: {src.name}"}
+            return {"ok": True, "message": f"文档已提交: {src.name} (任务 #{task.id})"}
+
+        if ext not in self._MEDIA_EXTS:
+            return {"ok": False, "message": f"不支持的文件类型: {ext}"}
+
+        # Local media → always transcribe (no download step).
+        options["transcribe"] = True
+        task = self.db.add_task(
+            url=f"file://{src}", platform="local", source="web",
+            options=json.dumps(options))
+        if task is None:
+            return {"ok": False, "message": f"已在队列中: {src.name}"}
+        # Guard as DOWNLOADING so the daemon won't grab it while we copy the file
+        # + extract audio in the background; flipped to PENDING when ready.
+        self.db.update_task_status(task.id, TaskStatus.DOWNLOADING)
+        threading.Thread(
+            target=self._prepare_local_video, args=(task.id, src), daemon=True
+        ).start()
+        return {"ok": True, "message": f"任务 #{task.id} 已创建（{src.name} 准备中…）"}
+
+    def _prepare_local_video(self, task_id: int, src: Path):
+        """Copy a local media file into its archive dir, extract audio, record the
+        video row, then release the task to the daemon. Runs in a background
+        thread so a large copy doesn't block the HTTP server."""
+        try:
+            archiver = Archiver(self.config.archive)
+            from .models import VideoInfo
+            vi = VideoInfo(task_id=task_id, title=src.stem, author="本地文件", duration=0)
+            archive_dir = archiver.prepare_dir(vi, "local")
+            ext = src.suffix.lower()
+            is_audio = ext in (".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg", ".wma")
+            if is_audio:
+                dest = archive_dir / f"audio{ext}"
+                shutil.copy2(str(src), str(dest))
+                video_path, audio_path = None, str(dest)
+            else:
+                dest = archive_dir / f"video{ext}"
+                shutil.copy2(str(src), str(dest))
+                video_path, audio_path = str(dest), None
+                audio_dest = archive_dir / "audio.mp3"
+                subprocess.run(
+                    ["ffmpeg", "-i", str(dest), "-vn", "-acodec", "libmp3lame",
+                     "-q:a", "2", "-y", str(audio_dest)],
+                    capture_output=True, timeout=1800)
+                if audio_dest.exists():
+                    audio_path = str(audio_dest)
+            duration = 0
+            try:
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
+                     "-of", "default=noprint_wrappers=1:nokey=1", str(dest)],
+                    capture_output=True, text=True, timeout=30)
+                duration = int(float(probe.stdout.strip()))
+            except Exception:
+                pass
+            self.db.add_video(
+                task_id=task_id, title=vi.title, author=vi.author, duration=duration,
+                video_path=video_path, audio_path=audio_path, archive_dir=str(archive_dir))
+            self.db.update_task_status(task_id, TaskStatus.PENDING)  # release to daemon
+        except Exception as e:
+            get_logger().error(f"[{task_id}] local prepare failed: {e}", exc_info=True)
+            self.db.update_task_status(task_id, TaskStatus.FAILED, error_message=str(e))
+
     def _get_summary(self, body):
         path = body.get("path", "")
-        summary_file = Path(path) / "summary.md"
+        archive_dir = Path(path)
+
+        # 图文文稿优先：article.md（精修图文）→ illustrated.md（原始）。These embed
+        # images, so rewrite ./keyframes & ./images refs to the /files endpoint
+        # and flag the response as rich markdown for the front-end renderer.
+        for name in ("article.md", "illustrated.md"):
+            f = archive_dir / name
+            if f.exists():
+                text = self._rewrite_local_images(f.read_text(), archive_dir)
+                return {"ok": True, "content": text, "rich": True}
+
+        summary_file = archive_dir / "summary.md"
         if summary_file.exists():
             return {"ok": True, "content": summary_file.read_text()}
 
-        transcript_file = Path(path) / "transcript.txt"
+        transcript_file = archive_dir / "transcript.txt"
         if transcript_file.exists():
             content = transcript_file.read_text()
             return {"ok": True, "content": f"📝 转录文本（无AI摘要）\n\n{content[:3000]}"}
 
         return {"ok": True, "content": "仅下载模式，无摘要"}
+
+    @staticmethod
+    def _rewrite_local_images(text: str, archive_dir: Path) -> str:
+        """Rewrite relative ./keyframes/* and ./images/* image refs to absolute
+        /files?path= URLs so the browser can load them."""
+        import re as _re
+
+        def _abs(m):
+            rel = m.group(1)
+            target = (archive_dir / rel[2:]).resolve()  # strip leading "./"
+            return f"![](/files?path={quote(str(target))})"
+
+        return _re.sub(r"!\[\]\((\.\/(?:keyframes|images)\/[^)]+)\)", _abs, text)
 
     def _health_check(self, body):
         """Run a series of health checks. Each returns:

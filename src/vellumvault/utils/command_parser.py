@@ -21,6 +21,8 @@ class ProcessingOptions:
     transcribe: bool = True     # Generate/extract subtitles
     summarize: bool = True      # AI summary
     notify: bool = True         # Send result to Feishu
+    illustrate: bool = False    # Extract keyframes → illustrated.md (图文对照)
+    illustrate_mode: str = "auto"  # auto / slides / scene / interval
 
     @property
     def download_only(self) -> bool:
@@ -33,6 +35,8 @@ class ProcessingOptions:
             steps.append("转录")
         if self.summarize:
             steps.append("总结")
+        if self.illustrate:
+            steps.append("图文")
         return " → ".join(steps)
 
 
